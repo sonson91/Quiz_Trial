@@ -1,102 +1,226 @@
-<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Race Quiz – Peserta</title><link rel="stylesheet" href="style.css"></head><body>
+<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Party Games – Peserta</title><link rel="stylesheet" href="style.css"></head><body>
 <div class="card" id="app">
-  <h1>🏁 Race Quiz</h1>
+  <h1>🎮 Party Games</h1>
   <input id="pin" inputmode="numeric" placeholder="PIN Game" maxlength="6">
   <input id="name" placeholder="Nama kamu" maxlength="15">
   <p><b>Pilih avatar:</b></p>
   <div class="avatars" id="avs"></div>
-  <button id="join" type="button">Masuk Arena 🚀</button><p id="msg"></p>
+  <button id="join" type="button">Masuk 🚀</button>
+  <p style="font-size:.9rem;opacity:.8">Izinkan akses <b>mikrofon</b> dan <b>sensor gerak</b> saat diminta.</p>
+  <p id="msg"></p>
 </div>
 <script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getDatabase, ref, get, set, onValue, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
-import { firebaseConfig } from "./firebase-config.js";
-import { QUESTIONS } from "./questions.js";
+import { db, ref, get, set, onValue, now, TYPES, esc, fmt, confetti } from "./common.js";
 
-const db = getDatabase(initializeApp(firebaseConfig));
 const app = document.getElementById("app");
 const AVATARS = ["🐱","🐶","🐰","🦊","🐼","🐯","🐸","🐵","🦁","🐧","🐨","🐷","🦄","🐔","🐢","🐙"];
-const MAX = QUESTIONS.length * 1000;
-const pid = localStorage.pid || (localStorage.pid = Math.random().toString(36).slice(2,10));
-let pin, name, avatar = AVATARS[Math.floor(Math.random()*AVATARS.length)], answeredIdx = -1;
+const pid = localStorage.pid || (localStorage.pid = Math.random().toString(36).slice(2, 10));
+let pin, name, avatar = AVATARS[Math.floor(Math.random() * AVATARS.length)];
+let ch = [], ctrl = {}, mic = null, stop = () => {}, renderedKey = "";
 
+// ---------- Pilih avatar ----------
 const avs = document.getElementById("avs");
-avs.innerHTML = AVATARS.map(a => `<button type="button" class="avbtn${a===avatar?" sel":""}" data-a="${a}">${a}</button>`).join("");
+avs.innerHTML = AVATARS.map(a => `<button type="button" class="avbtn${a === avatar ? " sel" : ""}" data-a="${a}">${a}</button>`).join("");
 avs.addEventListener("click", e => {
   const b = e.target.closest(".avbtn"); if (!b) return;
   avatar = b.dataset.a;
   avs.querySelectorAll(".avbtn").forEach(x => x.classList.toggle("sel", x === b));
 });
 
-document.getElementById("join").addEventListener("click", async (e) => {
-  const msg = document.getElementById("msg");
+// ---------- Join ----------
+document.getElementById("join").addEventListener("click", async e => {
+  const msg = document.getElementById("msg"), btn = e.target;
   pin = document.getElementById("pin").value.trim();
   name = document.getElementById("name").value.trim();
   if (!/^\d{6}$/.test(pin) || !name) { msg.textContent = "Isi PIN 6 digit dan nama."; return; }
-  e.target.disabled = true; e.target.textContent = "Menghubungkan…";
+  btn.disabled = true; btn.textContent = "Menghubungkan…";
+  // Izin sensor gerak (iPhone wajib minta izin dari klik tombol)
+  try { if (window.DeviceMotionEvent?.requestPermission) await DeviceMotionEvent.requestPermission(); } catch {}
+  // Izin mikrofon
+  try { mic = await initMic(); } catch { mic = null; }
   try {
-    const snap = await get(ref(db, `rooms/${pin}/state`));
-    if (!snap.exists()) throw new Error("PIN tidak ditemukan.");
+    const c = (await get(ref(db, `rooms/${pin}/ctrl`))).val();
+    if (!c) throw new Error("PIN tidak ditemukan.");
+    ch = (await get(ref(db, `rooms/${pin}/challenges`))).val() || [];
     const old = (await get(ref(db, `rooms/${pin}/players/${pid}`))).val();
-    await set(ref(db, `rooms/${pin}/players/${pid}`), { name, avatar, score: old?.score || 0, prev: old?.score || 0 });
-    onValue(ref(db, `rooms/${pin}`), s => render(s.val()));
+    await set(ref(db, `rooms/${pin}/players/${pid}`), { name, avatar, score: old?.score || 0 });
+    onValue(ref(db, `rooms/${pin}/ctrl`), s => { ctrl = s.val() || {}; render(); });
   } catch (err) {
-    msg.textContent = err.message;
-    e.target.disabled = false; e.target.textContent = "Masuk Arena 🚀";
+    msg.textContent = err.message; btn.disabled = false; btn.textContent = "Masuk 🚀";
   }
 });
 
-let lastKey = "";
-function render(r){
-  if (!r) return;
-  const me = r.players?.[pid] || { score: 0, prev: 0, avatar, name };
-  const sorted = Object.entries(r.players || {}).sort((a,b) => b[1].score - a[1].score);
-  const pos = sorted.findIndex(([k]) => k === pid) + 1;
-  const key = `${r.state}|${r.qIndex}|${me.score}|${pos}`;
-  if (key === lastKey) return; lastKey = key;
+async function initMic() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const ac = new (window.AudioContext || window.webkitAudioContext)();
+  const an = ac.createAnalyser(); an.fftSize = 1024;
+  ac.createMediaStreamSource(stream).connect(an);
+  const buf = new Uint8Array(an.fftSize);
+  return {
+    ac,
+    level() { // 0–100
+      an.getByteTimeDomainData(buf);
+      let s = 0; for (const x of buf) { const d = (x - 128) / 128; s += d * d; }
+      return Math.min(100, Math.sqrt(s / buf.length) * 300);
+    }
+  };
+}
 
-  if (r.state === "lobby") {
-    app.innerHTML = `<div style="font-size:5rem" class="pod"><span class="av">${me.avatar}</span></div>
-      <h2>${esc(name)}</h2><p class="big">Siap-siap lari! 🏃</p><p>Tunggu host memulai…</p>`;
-  } else if (r.state === "question") {
-    if (answeredIdx === r.qIndex) { app.innerHTML = `<p class="big">Jawaban terkirim ✅</p><p>Tunggu hasil…</p>`; return; }
-    const q = QUESTIONS[r.qIndex];
-    app.innerHTML = `<p>Soal ${r.qIndex+1}/${QUESTIONS.length}</p><h2>${esc(q.q)}</h2><div class="grid">${
-      q.options.map((o,i) => `<button type="button" class="opt o${i}" data-i="${i}">${esc(o)}</button>`).join("")}</div>`;
-    app.querySelectorAll(".opt").forEach(b => b.addEventListener("click", () => answer(r, +b.dataset.i)));
-  } else if (r.state === "reveal") {
-    const a = r.answers?.[r.qIndex]?.[pid];
-    const ok = a && a.choice === QUESTIONS[r.qIndex].answer;
-    app.innerHTML = `<p class="big">${ok ? "🎉 Benar! Lari!" : a ? "❌ Salah" : "⏰ Tidak menjawab"}</p>
-      <div class="track mini"><div class="lane"><div class="road">
-        <div class="runner" data-to="${pct(me.score)}" style="left:${pct(me.prev ?? me.score)}%"><span class="av">${me.avatar}</span></div>
-      </div></div></div>
-      <p class="big">Posisi #${pos} dari ${sorted.length}</p><p>Skor: <b>${me.score}</b></p>`;
-    animate();
-  } else if (r.state === "end") {
-    const medal = ["🥇 JUARA 1!","🥈 JUARA 2!","🥉 JUARA 3!"][pos-1];
-    app.innerHTML = `<div style="font-size:5rem">${me.avatar}</div><h1>${medal || "🏁 Finish!"}</h1>
-      <p class="big">Peringkat #${pos}</p><p>Skor akhir: <b>${me.score}</b></p>`;
-    if (pos <= 3) confetti();
+// ---------- Render berdasarkan status dari host ----------
+async function render() {
+  const key = ctrl.state + "|" + ctrl.ci;
+  if (key === renderedKey) return;
+  renderedKey = key; stop(); stop = () => {};
+  if (ctrl.state === "lobby") {
+    app.innerHTML = `<div style="font-size:5rem">${avatar}</div><h2>${esc(name)}</h2>
+      <p class="big">Kamu sudah masuk! 🎉</p><p>Tunggu host memulai…</p>
+      <p style="opacity:.8">${mic ? "🎤 Mikrofon aktif" : "⚠️ Mikrofon tidak diizinkan"}</p>`;
+  } else if (ctrl.state === "play") {
+    if (!ch[ctrl.ci]) ch = (await get(ref(db, `rooms/${pin}/challenges`))).val() || [];
+    play(ch[ctrl.ci], ctrl.ci, ctrl);
+  } else if (ctrl.state === "reveal") {
+    showReveal();
+  } else if (ctrl.state === "end") {
+    showEnd();
   }
 }
-async function answer(r, choice){
-  answeredIdx = r.qIndex;
-  app.innerHTML = `<p class="big">Jawaban terkirim ✅</p><p>Tunggu hasil…</p>`;
-  const t = Math.max(0, (Date.now() - r.qStart) / 1000);
-  await runTransaction(ref(db, `rooms/${pin}/answers/${r.qIndex}/${pid}`), cur => cur ?? { choice, t });
-}
-function pct(s){ return Math.max(0, Math.min(88, (s || 0) / MAX * 88)); }
-function animate(){ requestAnimationFrame(() => requestAnimationFrame(() =>
-  app.querySelectorAll(".runner").forEach(el => el.style.left = el.dataset.to + "%"))); }
-function confetti(){
-  for (let i = 0; i < 40; i++) {
-    const c = document.createElement("span"); c.className = "confetti";
-    c.textContent = ["🎉","✨","🎊","⭐"][i % 4];
-    c.style.left = Math.random()*100 + "vw"; c.style.animationDuration = (2 + Math.random()*3) + "s";
-    document.body.appendChild(c); setTimeout(() => c.remove(), 5500);
+
+const waitHtml = (t = "Selesai! ✅") => `<p class="big">${t}</p><p>Tunggu hasil dari host…</p>`;
+
+// ---------- Menjalankan challenge ----------
+function play(c, ci, k) {
+  if (!c) { app.innerHTML = waitHtml("Menunggu…"); return; }
+  const T = TYPES[c.type];
+  const doneKey = `${pin}-${ci}-${k.startAt}`;
+  if (localStorage.done === doneKey) { app.innerHTML = waitHtml(); return; }
+
+  const resRef = ref(db, `rooms/${pin}/results/${ci}/${pid}`);
+  const liveRef = ref(db, `rooms/${pin}/live/${pid}`);
+  let value = 0, active = false, finished = false, lastLive = -1, lastLiveT = 0;
+  const cleanups = [];
+  const on = (el, ev, fn, opt) => { el.addEventListener(ev, fn, opt); cleanups.push(() => el.removeEventListener(ev, fn, opt)); };
+  const cleanup = () => { clearInterval(iv); cleanups.forEach(f => f()); cleanups.length = 0; };
+  stop = cleanup;
+
+  const submit = async (data, text) => {
+    if (finished) return; finished = true;
+    localStorage.done = doneKey; cleanup();
+    app.innerHTML = waitHtml(text);
+    if (data) await set(resRef, data);
+  };
+
+  const iv = setInterval(tick, 100); tick();
+
+  function tick() {
+    const t = now();
+    if (t < k.startAt) {
+      const sec = Math.ceil((k.startAt - t) / 1000);
+      if (app.dataset.cd !== String(sec)) {
+        app.dataset.cd = sec;
+        app.innerHTML = `<h2>${T.icon} ${esc(c.title)}</h2><p class="big">${T.desc}</p><div class="huge">${sec}</div>`;
+      }
+      return;
+    }
+    if (!active) { active = true; app.dataset.cd = ""; activate(); }
+    const tm = document.getElementById("tm");
+    if (tm && k.endAt) tm.textContent = Math.max(0, Math.ceil((k.endAt - t) / 1000)) + " dtk";
+
+    if (c.type === "shout" && mic) {
+      const lv = mic.level();
+      if (lv > 12) value += (lv - 12) / 8;
+      const m = document.getElementById("mt"); if (m) m.style.width = lv + "%";
+      const n = document.getElementById("cnt"); if (n) n.textContent = Math.round(value);
+    }
+    // kirim progres live ke layar host
+    if (["tap", "shake", "shout"].includes(c.type) && Math.round(value) !== lastLive && t - lastLiveT > 400) {
+      lastLive = Math.round(value); lastLiveT = t; set(liveRef, lastLive);
+    }
+    if (t >= k.endAt) {
+      if (["tap", "shake", "shout"].includes(c.type)) submit({ v: Math.round(value) }, `Selesai! Skor: ${Math.round(value)} ${T.unit}`);
+      else submit(null, "⏰ Waktu habis!");
+    }
+  }
+
+  function activate() {
+    if (c.type === "tap") {
+      app.innerHTML = `<h2>👆 TAP! TAP! TAP!</h2><div class="timer" id="tm"></div>
+        <button type="button" class="tapbtn" id="tb"><span id="cnt">0</span></button>`;
+      const tb = document.getElementById("tb");
+      on(tb, "pointerdown", e => {
+        e.preventDefault(); value++;
+        document.getElementById("cnt").textContent = value;
+        tb.classList.add("hit"); setTimeout(() => tb.classList.remove("hit"), 60);
+      });
+    }
+    else if (c.type === "shake") {
+      app.innerHTML = `<h2>📳 GOYANG!</h2><div class="timer" id="tm"></div>
+        <div class="shakeicon" id="si">📱</div><div class="huge" id="cnt">0</div>
+        <p style="opacity:.8">Pegang HP erat-erat ya! 😄</p>`;
+      let lastT = 0, got = false;
+      on(window, "devicemotion", e => {
+        const a = e.accelerationIncludingGravity || e.acceleration; if (!a) return;
+        got = true;
+        const m = Math.hypot(a.x || 0, a.y || 0, a.z || 0);
+        const p = performance.now();
+        if (m > 20 && p - lastT > 200) {
+          value++; lastT = p;
+          document.getElementById("cnt").textContent = value;
+          const si = document.getElementById("si"); si.classList.remove("shaking"); void si.offsetWidth; si.classList.add("shaking");
+        }
+      });
+      const warn = setTimeout(() => { if (!got) app.insertAdjacentHTML("beforeend", `<p>⚠️ Sensor gerak tidak terdeteksi. Pastikan izin sensor diberikan.</p>`); }, 2500);
+      cleanups.push(() => clearTimeout(warn));
+    }
+    else if (c.type === "shout") {
+      app.innerHTML = `<h2>🗣️ TERIAK!</h2><div class="timer" id="tm"></div>
+        <div style="font-size:5rem">🎤</div><div class="meter"><div id="mt"></div></div>
+        <div class="big">Skor: <span id="cnt">0</span></div>
+        ${mic ? "" : "<p>⚠️ Mikrofon tidak diizinkan. Muat ulang halaman lalu izinkan mikrofon.</p>"}`;
+      if (mic) { mic.ac.resume(); on(app, "pointerdown", () => mic.ac.resume()); }
+    }
+    else if (c.type === "quiz") {
+      const opts = c.options || [];
+      app.innerHTML = `<div class="timer" id="tm"></div><h2>${esc(c.question)}</h2><div class="grid">${
+        opts.map((o, i) => `<button type="button" class="opt o${i}" data-i="${i}">${esc(o)}</button>`).join("")}</div>`;
+      app.querySelectorAll(".opt").forEach(b => on(b, "click", () =>
+        submit({ choice: +b.dataset.i, t: Math.max(0, now() - k.startAt) }, "Jawaban terkirim ✅")));
+    }
+    else if (c.type === "reaction") {
+      app.innerHTML = `<div class="react" id="rb">Tunggu warna HIJAU… ✋</div>`;
+      const rb = document.getElementById("rb");
+      let greenAt = 0;
+      const to = setTimeout(() => { rb.classList.add("go"); rb.textContent = "TAP SEKARANG! ⚡"; greenAt = performance.now(); }, Math.max(0, k.goAt - now()));
+      cleanups.push(() => clearTimeout(to));
+      on(rb, "pointerdown", e => {
+        e.preventDefault();
+        if (!greenAt) submit({ v: -1 }, "😅 Terlalu cepat! (False start)");
+        else { const ms = Math.round(performance.now() - greenAt); submit({ v: ms }, `⚡ ${ms} ms!`); }
+      });
+    }
   }
 }
-const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+// ---------- Hasil ----------
+async function showReveal() {
+  const [pts, players] = await Promise.all([
+    get(ref(db, `rooms/${pin}/last/pts/${pid}`)).then(s => s.val() || 0),
+    get(ref(db, `rooms/${pin}/players`)).then(s => s.val() || {})
+  ]);
+  const sorted = Object.entries(players).sort((a, b) => b[1].score - a[1].score);
+  const pos = sorted.findIndex(([id]) => id === pid) + 1;
+  const me = players[pid] || { score: 0 };
+  app.innerHTML = `<div style="font-size:4rem">${avatar}</div>
+    <p class="big">${pts ? `+${pts} poin 🎉` : "+0 poin 😢"}</p>
+    <p class="big">Peringkat #${pos} dari ${sorted.length}</p><p>Total skor: <b>${me.score}</b></p>`;
+}
+async function showEnd() {
+  const players = (await get(ref(db, `rooms/${pin}/players`))).val() || {};
+  const sorted = Object.entries(players).sort((a, b) => b[1].score - a[1].score);
+  const pos = sorted.findIndex(([id]) => id === pid) + 1;
+  const medal = ["🥇 JUARA 1!", "🥈 JUARA 2!", "🥉 JUARA 3!"][pos - 1];
+  app.innerHTML = `<div style="font-size:5rem">${avatar}</div><h1>${medal || "🏁 Game Selesai!"}</h1>
+    <p class="big">Peringkat #${pos}</p><p>Skor akhir: <b>${players[pid]?.score || 0}</b></p>`;
+  if (pos && pos <= 3) confetti(40);
+}
 </script></body></html>
