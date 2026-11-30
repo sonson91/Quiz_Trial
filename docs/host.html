@@ -1,19 +1,21 @@
 <!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Host Kuis</title><link rel="stylesheet" href="style.css"></head><body>
-<div class="card" id="app"><h1>🎤 Host Kuis</h1><button id="create">Buat Game Baru</button></div>
+<title>Race Quiz – Host</title><link rel="stylesheet" href="style.css"></head><body>
+<div class="card" id="app"><h1>🏁 Race Quiz – Host</h1><p>Avatar peserta akan berlari menuju finish setiap kali menjawab benar!</p>
+<button id="create" type="button">Buat Game Baru</button></div>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getDatabase, ref, set, update, get, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { firebaseConfig } from "./firebase-config.js";
 import { QUESTIONS } from "./questions.js";
+
 const db = getDatabase(initializeApp(firebaseConfig));
 const app = document.getElementById("app");
-let pin, room = {}, timer;
+const MAX = QUESTIONS.length * 1000;
 const joinUrl = location.href.replace(/host\.html.*$/, "");
+let pin, room = {}, timer, revealed = -1, lastKey = "";
 
-document.getElementById("create").onclick = async (e) => {
-  const btn = e.target;
-  btn.disabled = true; btn.textContent = "Membuat game…";
+document.getElementById("create").addEventListener("click", async (e) => {
+  const btn = e.target; btn.disabled = true; btn.textContent = "Membuat game…";
   try {
     pin = String(Math.floor(100000 + Math.random()*900000));
     await set(ref(db, `rooms/${pin}`), { state: "lobby", qIndex: -1, created: Date.now() });
@@ -23,70 +25,111 @@ document.getElementById("create").onclick = async (e) => {
     alert("Gagal membuat game: " + err.message);
     btn.disabled = false; btn.textContent = "Buat Game Baru";
   }
-};
+});
 
 function render(){
   const players = room.players || {};
   const n = Object.keys(players).length;
+  const answered = Object.keys(room.answers?.[room.qIndex] || {}).length;
+  const key = JSON.stringify([room.state, room.qIndex, players, answered]);
+  if (key === lastKey) return; lastKey = key;
+
   if (room.state === "lobby") {
-    const qr = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(joinUrl)}`;
-    app.innerHTML = `<p>Buka <b>${joinUrl}</b> lalu masukkan PIN:</p><div class="pin">${pin}</div>
-      <img src="${qr}" alt="QR" style="background:#fff;padding:8px;border-radius:8px">
-      <h2>👥 ${n} pemain</h2><div class="names">${Object.values(players).map(p=>`<span>${esc(p.name)}</span>`).join("")}</div>
-      <button id="start" ${n?"":"disabled"}>Mulai Kuis ▶</button>`;
-    document.getElementById("start").onclick = () => startQ(0);
+    const qr = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(joinUrl)}`;
+    app.innerHTML = `<p>Scan QR atau buka <b>${esc(joinUrl)}</b></p><div class="pin">${pin}</div>
+      <img src="${qr}" alt="QR" style="background:#fff;padding:8px;border-radius:10px">
+      <h2>👥 ${n} pelari siap</h2>
+      <div class="players">${Object.values(players).map(p => `<div class="pl"><span class="e">${p.avatar||"🏃"}</span>${esc(p.name)}</div>`).join("")}</div>
+      <button id="start" type="button" ${n ? "" : "disabled"}>🏁 Mulai Balapan!</button>`;
+    document.getElementById("start").addEventListener("click", () => countdown(() => startQ(0)));
   } else if (room.state === "question") {
     const q = QUESTIONS[room.qIndex];
-    const answered = Object.keys(room.answers?.[room.qIndex] || {}).length;
     app.innerHTML = `<p>Soal ${room.qIndex+1}/${QUESTIONS.length}</p><h1>${esc(q.q)}</h1>
-      <div class="timer" id="t"></div><p>Sudah menjawab: <b>${answered}/${n}</b></p>
-      <div class="grid">${q.options.map((o,i)=>`<div class="opt o${i}">${esc(o)}</div>`).join("")}</div>
-      <button id="skip">Tampilkan Jawaban</button>`;
-    document.getElementById("skip").onclick = reveal;
-    if (answered >= n && n > 0) reveal();
+      <div class="timer" id="t">${q.time}</div><p>Sudah menjawab: <b>${answered}/${n}</b></p>
+      <div class="grid">${q.options.map((o,i) => `<div class="opt o${i}">${esc(o)}</div>`).join("")}</div>
+      <button id="skip" type="button">Tampilkan Jawaban</button>`;
+    document.getElementById("skip").addEventListener("click", reveal);
+    if (n > 0 && answered >= n) reveal();
   } else if (room.state === "reveal") {
     const q = QUESTIONS[room.qIndex];
     const ans = Object.values(room.answers?.[room.qIndex] || {});
-    const cnt = [0,1,2,3].map(i => ans.filter(a=>a.choice===i).length);
-    const last = room.qIndex >= QUESTIONS.length-1;
-    app.innerHTML = `<h2>${esc(q.q)}</h2><div class="grid">${q.options.map((o,i)=>
-      `<div class="opt o${i} ${i===q.answer?"":"dim"}">${i===q.answer?"✅ ":""}${esc(o)} — ${cnt[i]}</div>`).join("")}</div>
-      <h2>🏆 Top 5</h2>${board(5)}<button id="next">${last?"Lihat Hasil Akhir":"Soal Berikutnya ▶"}</button>`;
-    document.getElementById("next").onclick = () => last ? update(ref(db,`rooms/${pin}`),{state:"end"}) : startQ(room.qIndex+1);
+    const cnt = [0,1,2,3].map(i => ans.filter(a => a.choice === i).length);
+    const last = room.qIndex >= QUESTIONS.length - 1;
+    app.innerHTML = `<h2>✅ ${esc(q.options[q.answer])}</h2>
+      <p>${q.options.map((o,i) => `<span class="${i===q.answer?"":"dim"}">${["🟥","🟦","🟨","🟩"][i]} ${cnt[i]}</span>`).join(" &nbsp; ")}</p>
+      ${race(players)}
+      <button id="next" type="button">${last ? "🏆 Lihat Podium Juara" : "Soal Berikutnya ▶"}</button>`;
+    animate();
+    document.getElementById("next").addEventListener("click", () =>
+      last ? update(ref(db, `rooms/${pin}`), { state: "end" }) : countdown(() => startQ(room.qIndex + 1)));
   } else if (room.state === "end") {
-    app.innerHTML = `<h1>🏁 Hasil Akhir</h1>${board(10)}`;
+    const l = Object.values(players).sort((a,b) => b.score - a.score);
+    app.innerHTML = `<h1>🏆 Podium Juara 🏆</h1>
+      <div class="podium">${[1,0,2].map(i => l[i] ? `<div class="pod">
+        <span class="av">${l[i].avatar||"🏃"}</span><div class="nm">${esc(l[i].name)}</div><div class="sc">${l[i].score} poin</div>
+        <div class="block b${i+1}">${["🥇","🥈","🥉"][i]}<br>${i+1}</div></div>` : "").join("")}</div>
+      ${l.length > 3 ? `<table>${l.slice(3,10).map((p,i) => `<tr><td>${i+4}</td><td>${p.avatar||""} ${esc(p.name)}</td><td><b>${p.score}</b></td></tr>`).join("")}</table>` : ""}
+      <button id="again" type="button">🔄 Game Baru</button>`;
+    document.getElementById("again").addEventListener("click", () => location.reload());
+    setTimeout(confetti, 2200);
   }
 }
 
+function race(players){
+  const list = Object.values(players).sort((a,b) => b.score - a.score);
+  const top = list.slice(0, 10);
+  return `<div class="track">${top.map((p,i) => `<div class="lane"><span class="rk">${i===0?"👑":i+1}</span><div class="road">
+      <div class="runner" data-to="${pct(p.score)}" style="left:${pct(p.prev ?? p.score)}%">
+        <span class="av">${p.avatar||"🏃"}</span><span class="nm">${esc(p.name)} · ${p.score}</span></div></div></div>`).join("")}
+    ${list.length > 10 ? `<div class="more">+ ${list.length-10} pelari lainnya</div>` : ""}</div>`;
+}
+function pct(s){ return Math.max(0, Math.min(80, (s || 0) / MAX * 80)); }
+function animate(){ requestAnimationFrame(() => requestAnimationFrame(() =>
+  app.querySelectorAll(".runner").forEach(el => el.style.left = el.dataset.to + "%"))); }
+
+function countdown(done){
+  let c = 3;
+  app.innerHTML = `<div class="pin" id="cd" style="font-size:8rem">3</div><p class="big">Bersiap…</p>`;
+  const iv = setInterval(() => {
+    c--; const el = document.getElementById("cd");
+    if (c > 0) { if (el) el.textContent = c; }
+    else { clearInterval(iv); if (el) el.textContent = "GO!"; setTimeout(done, 500); }
+  }, 800);
+}
+
 function startQ(i){
-  clearInterval(timer);
+  clearInterval(timer); lastKey = "";
   update(ref(db, `rooms/${pin}`), { state: "question", qIndex: i, qStart: Date.now() });
-  const end = Date.now() + QUESTIONS[i].time*1000;
+  const end = Date.now() + QUESTIONS[i].time * 1000;
   timer = setInterval(() => {
-    const left = Math.max(0, Math.ceil((end-Date.now())/1000));
+    const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
     const t = document.getElementById("t"); if (t) t.textContent = left;
     if (!left) reveal();
   }, 250);
 }
 
-let revealed = -1;
 async function reveal(){
   clearInterval(timer);
   if (revealed === room.qIndex) return; revealed = room.qIndex;
   const q = QUESTIONS[room.qIndex];
   const ans = (await get(ref(db, `rooms/${pin}/answers/${room.qIndex}`))).val() || {};
   const upd = { state: "reveal" };
-  for (const [id, a] of Object.entries(ans)) {
-    if (a.choice === q.answer && room.players?.[id]) {
-      const pts = Math.round(1000 * (1 - Math.min(a.t, q.time) / q.time / 2)); // cepat = poin lebih besar (500-1000)
-      upd[`players/${id}/score`] = (room.players[id].score || 0) + pts;
-    }
+  for (const [id, p] of Object.entries(room.players || {})) {
+    const s = p.score || 0, a = ans[id];
+    upd[`players/${id}/prev`] = s;
+    if (a && a.choice === q.answer) upd[`players/${id}/score`] = s + Math.round(1000 * (1 - Math.min(a.t, q.time) / q.time / 2));
   }
   await update(ref(db, `rooms/${pin}`), upd);
 }
-function board(k){
-  const s = Object.values(room.players||{}).sort((a,b)=>b.score-a.score).slice(0,k);
-  return `<table>${s.map((p,i)=>`<tr><td>${["🥇","🥈","🥉"][i]||i+1}</td><td>${esc(p.name)}</td><td><b>${p.score}</b></td></tr>`).join("")}</table>`;
+
+function confetti(){
+  for (let i = 0; i < 60; i++) {
+    const c = document.createElement("span"); c.className = "confetti";
+    c.textContent = ["🎉","✨","🎊","⭐","🏆"][i % 5];
+    c.style.left = Math.random()*100 + "vw"; c.style.animationDuration = (2 + Math.random()*3) + "s";
+    c.style.animationDelay = Math.random()*1.5 + "s";
+    document.body.appendChild(c); setTimeout(() => c.remove(), 7000);
+  }
 }
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 </script></body></html>

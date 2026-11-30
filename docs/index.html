@@ -1,60 +1,102 @@
 <!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Ikut Kuis</title><link rel="stylesheet" href="style.css"></head><body>
+<title>Race Quiz – Peserta</title><link rel="stylesheet" href="style.css"></head><body>
 <div class="card" id="app">
-  <h1>🎮 Gabung Kuis</h1>
+  <h1>🏁 Race Quiz</h1>
   <input id="pin" inputmode="numeric" placeholder="PIN Game" maxlength="6">
-  <input id="name" placeholder="Nama kamu" maxlength="20">
-  <button id="join">Masuk</button><p id="msg"></p>
+  <input id="name" placeholder="Nama kamu" maxlength="15">
+  <p><b>Pilih avatar:</b></p>
+  <div class="avatars" id="avs"></div>
+  <button id="join" type="button">Masuk Arena 🚀</button><p id="msg"></p>
 </div>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getDatabase, ref, get, set, onValue, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { firebaseConfig } from "./firebase-config.js";
 import { QUESTIONS } from "./questions.js";
+
 const db = getDatabase(initializeApp(firebaseConfig));
 const app = document.getElementById("app");
+const AVATARS = ["🐱","🐶","🐰","🦊","🐼","🐯","🐸","🐵","🦁","🐧","🐨","🐷","🦄","🐔","🐢","🐙"];
+const MAX = QUESTIONS.length * 1000;
 const pid = localStorage.pid || (localStorage.pid = Math.random().toString(36).slice(2,10));
-let pin, name, answeredIdx = -1;
+let pin, name, avatar = AVATARS[Math.floor(Math.random()*AVATARS.length)], answeredIdx = -1;
 
-document.getElementById("join").onclick = async () => {
+const avs = document.getElementById("avs");
+avs.innerHTML = AVATARS.map(a => `<button type="button" class="avbtn${a===avatar?" sel":""}" data-a="${a}">${a}</button>`).join("");
+avs.addEventListener("click", e => {
+  const b = e.target.closest(".avbtn"); if (!b) return;
+  avatar = b.dataset.a;
+  avs.querySelectorAll(".avbtn").forEach(x => x.classList.toggle("sel", x === b));
+});
+
+document.getElementById("join").addEventListener("click", async (e) => {
+  const msg = document.getElementById("msg");
   pin = document.getElementById("pin").value.trim();
   name = document.getElementById("name").value.trim();
-  const msg = document.getElementById("msg");
-  if (!/^\d{6}$/.test(pin) || !name) return msg.textContent = "Isi PIN 6 digit dan nama.";
-  const snap = await get(ref(db, `rooms/${pin}/state`));
-  if (!snap.exists()) return msg.textContent = "PIN tidak ditemukan.";
-  await set(ref(db, `rooms/${pin}/players/${pid}`), { name, score: 0 });
-  onValue(ref(db, `rooms/${pin}`), s => render(s.val()));
-};
-
-function render(r){
-  if(!r) return;
-  const me = r.players?.[pid] || {score:0};
-  if (r.state === "lobby") app.innerHTML = `<h2>Halo, ${esc(name)}! 👋</h2><p class="big">Tunggu host memulai…</p>`;
-  else if (r.state === "question") {
-    const q = QUESTIONS[r.qIndex];
-    if (answeredIdx === r.qIndex) { app.innerHTML = `<p class="big">Jawaban terkirim ✅</p><p>Tunggu hasil…</p>`; return; }
-    app.innerHTML = `<p>Soal ${r.qIndex+1}/${QUESTIONS.length}</p><h2>${esc(q.q)}</h2><div class="grid">${
-      q.options.map((o,i)=>`<button class="opt o${i}" data-i="${i}">${esc(o)}</button>`).join("")}</div>`;
-    app.querySelectorAll(".opt").forEach(b => b.onclick = () => answer(r, +b.dataset.i));
+  if (!/^\d{6}$/.test(pin) || !name) { msg.textContent = "Isi PIN 6 digit dan nama."; return; }
+  e.target.disabled = true; e.target.textContent = "Menghubungkan…";
+  try {
+    const snap = await get(ref(db, `rooms/${pin}/state`));
+    if (!snap.exists()) throw new Error("PIN tidak ditemukan.");
+    const old = (await get(ref(db, `rooms/${pin}/players/${pid}`))).val();
+    await set(ref(db, `rooms/${pin}/players/${pid}`), { name, avatar, score: old?.score || 0, prev: old?.score || 0 });
+    onValue(ref(db, `rooms/${pin}`), s => render(s.val()));
+  } catch (err) {
+    msg.textContent = err.message;
+    e.target.disabled = false; e.target.textContent = "Masuk Arena 🚀";
   }
-  else if (r.state === "reveal") {
+});
+
+let lastKey = "";
+function render(r){
+  if (!r) return;
+  const me = r.players?.[pid] || { score: 0, prev: 0, avatar, name };
+  const sorted = Object.entries(r.players || {}).sort((a,b) => b[1].score - a[1].score);
+  const pos = sorted.findIndex(([k]) => k === pid) + 1;
+  const key = `${r.state}|${r.qIndex}|${me.score}|${pos}`;
+  if (key === lastKey) return; lastKey = key;
+
+  if (r.state === "lobby") {
+    app.innerHTML = `<div style="font-size:5rem" class="pod"><span class="av">${me.avatar}</span></div>
+      <h2>${esc(name)}</h2><p class="big">Siap-siap lari! 🏃</p><p>Tunggu host memulai…</p>`;
+  } else if (r.state === "question") {
+    if (answeredIdx === r.qIndex) { app.innerHTML = `<p class="big">Jawaban terkirim ✅</p><p>Tunggu hasil…</p>`; return; }
+    const q = QUESTIONS[r.qIndex];
+    app.innerHTML = `<p>Soal ${r.qIndex+1}/${QUESTIONS.length}</p><h2>${esc(q.q)}</h2><div class="grid">${
+      q.options.map((o,i) => `<button type="button" class="opt o${i}" data-i="${i}">${esc(o)}</button>`).join("")}</div>`;
+    app.querySelectorAll(".opt").forEach(b => b.addEventListener("click", () => answer(r, +b.dataset.i)));
+  } else if (r.state === "reveal") {
     const a = r.answers?.[r.qIndex]?.[pid];
     const ok = a && a.choice === QUESTIONS[r.qIndex].answer;
-    app.innerHTML = `<p class="big">${ok?"🎉 Benar!":a?"❌ Salah":"⏰ Tidak menjawab"}</p><p>Skor kamu: <b>${me.score}</b></p>`;
-  }
-  else if (r.state === "end") {
-    const rank = Object.values(r.players).sort((a,b)=>b.score-a.score).findIndex(p=>p===me)+1;
-    const sorted = Object.entries(r.players).sort((a,b)=>b[1].score-a[1].score);
-    const pos = sorted.findIndex(([k])=>k===pid)+1;
-    app.innerHTML = `<h1>🏁 Selesai!</h1><p class="big">Peringkat #${pos}</p><p>Skor: ${me.score}</p>`;
+    app.innerHTML = `<p class="big">${ok ? "🎉 Benar! Lari!" : a ? "❌ Salah" : "⏰ Tidak menjawab"}</p>
+      <div class="track mini"><div class="lane"><div class="road">
+        <div class="runner" data-to="${pct(me.score)}" style="left:${pct(me.prev ?? me.score)}%"><span class="av">${me.avatar}</span></div>
+      </div></div></div>
+      <p class="big">Posisi #${pos} dari ${sorted.length}</p><p>Skor: <b>${me.score}</b></p>`;
+    animate();
+  } else if (r.state === "end") {
+    const medal = ["🥇 JUARA 1!","🥈 JUARA 2!","🥉 JUARA 3!"][pos-1];
+    app.innerHTML = `<div style="font-size:5rem">${me.avatar}</div><h1>${medal || "🏁 Finish!"}</h1>
+      <p class="big">Peringkat #${pos}</p><p>Skor akhir: <b>${me.score}</b></p>`;
+    if (pos <= 3) confetti();
   }
 }
 async function answer(r, choice){
   answeredIdx = r.qIndex;
-  const elapsed = (Date.now() - r.qStart)/1000;
-  await runTransaction(ref(db, `rooms/${pin}/answers/${r.qIndex}/${pid}`), cur => cur ?? { choice, t: elapsed });
-  app.innerHTML = `<p class="big">Jawaban terkirim ✅</p>`;
+  app.innerHTML = `<p class="big">Jawaban terkirim ✅</p><p>Tunggu hasil…</p>`;
+  const t = Math.max(0, (Date.now() - r.qStart) / 1000);
+  await runTransaction(ref(db, `rooms/${pin}/answers/${r.qIndex}/${pid}`), cur => cur ?? { choice, t });
+}
+function pct(s){ return Math.max(0, Math.min(88, (s || 0) / MAX * 88)); }
+function animate(){ requestAnimationFrame(() => requestAnimationFrame(() =>
+  app.querySelectorAll(".runner").forEach(el => el.style.left = el.dataset.to + "%"))); }
+function confetti(){
+  for (let i = 0; i < 40; i++) {
+    const c = document.createElement("span"); c.className = "confetti";
+    c.textContent = ["🎉","✨","🎊","⭐"][i % 4];
+    c.style.left = Math.random()*100 + "vw"; c.style.animationDuration = (2 + Math.random()*3) + "s";
+    document.body.appendChild(c); setTimeout(() => c.remove(), 5500);
+  }
 }
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 </script></body></html>
