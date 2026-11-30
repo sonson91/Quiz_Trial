@@ -1,4 +1,5 @@
 <!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-cache">
 <title>Party Games – Host</title><link rel="stylesheet" href="style.css"></head><body>
 <div class="card" id="app">
   <h1>🎮 Party Games – Host</h1>
@@ -6,10 +7,17 @@
   <button id="create" type="button">Buat Game Baru</button>
   <p><a href="admin.html" target="_blank">✏️ Kelola Challenge & Pertanyaan</a></p>
 </div>
+<p id="ver" style="opacity:.6;font-size:.8rem">Host versi 3</p>
+<p id="err" style="color:#fecaca;font-weight:700"></p>
 <script type="module">
 import { db, ref, get, set, update, onValue, off, now, TYPES, DEFAULTS, scoreChallenge, fmt, esc, confetti } from "./common.js";
 
 const app = document.getElementById("app");
+const errEl = document.getElementById("err");
+const showErr = m => { errEl.textContent = "⚠️ " + m; console.error(m); };
+window.addEventListener("unhandledrejection", e => showErr(e.reason?.message || e.reason));
+window.addEventListener("error", e => showErr(e.message));
+
 const joinUrl = location.href.replace(/host\.html.*$/, "");
 let pin, chs = [], players = {}, live = {}, resultsCount = 0, ctrl = {}, timer, finishing = false, resRef = null;
 
@@ -24,24 +32,24 @@ document.getElementById("create").addEventListener("click", async e => {
     onValue(ref(db, `rooms/${pin}/live`), s => { live = s.val() || {}; drawLive(); });
     renderLobby();
   } catch (err) {
-    alert("Gagal membuat game: " + err.message);
+    showErr("Gagal membuat game: " + err.message);
     btn.disabled = false; btn.textContent = "Buat Game Baru";
   }
 });
 
 async function loadChallenges() {
   const cfg = (await get(ref(db, "config/game"))).val();
-  return cfg?.challenges?.length ? cfg.challenges : DEFAULTS;
+  const list = cfg?.challenges ? Object.values(cfg.challenges) : [];
+  return list.length ? list : DEFAULTS;
 }
 
-// ---------- Lobby ----------
 function renderLobby() {
   const n = Object.keys(players).length;
   const qr = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(joinUrl)}`;
   app.innerHTML = `<p>Scan QR atau buka <b>${esc(joinUrl)}</b></p><div class="pin">${pin}</div>
     <img src="${qr}" alt="QR" style="background:#fff;padding:8px;border-radius:10px">
     <p><b>${chs.length} challenge:</b></p>
-    <div class="chips">${chs.map((c, i) => `<span class="chip">${i + 1}. ${TYPES[c.type]?.icon} ${esc(c.title)}</span>`).join("")}</div>
+    <div class="chips">${chs.map((c, i) => `<span class="chip">${i + 1}. ${TYPES[c.type]?.icon || ""} ${esc(c.title)}</span>`).join("")}</div>
     <h2>👥 ${n} pemain</h2>
     <div class="players">${Object.values(players).map(p => `<div class="pl"><span class="e">${p.avatar || "🙂"}</span>${esc(p.name)}</div>`).join("")}</div>
     <button id="start" type="button" ${n ? "" : "disabled"}>▶ Mulai Game</button>
@@ -54,9 +62,8 @@ function renderLobby() {
   });
 }
 
-// ---------- Mulai challenge ----------
 async function startChallenge(i) {
-  clearInterval(timer); finishing = false;
+  clearInterval(timer); finishing = false; errEl.textContent = "";
   const c = chs[i];
   const startAt = now() + 4000;
   let endAt, goAt = null;
@@ -93,21 +100,21 @@ function renderPlay(c, i) {
     ${quizBox}
     ${["quiz", "reaction"].includes(c.type) ? `<p class="big">Sudah selesai: <span id="ans">0</span>/${n}</p>` : `<div class="bars" id="live"></div>`}
     <button id="skip" type="button" class="sec">⏭ Akhiri sekarang</button>`;
-  document.getElementById("skip").addEventListener("click", () => finish(i));
+  document.getElementById("skip").addEventListener("click", () => { finishing = false; finish(i); });
   drawLive();
 }
 
 function drawLive() {
   const el = document.getElementById("live"); if (!el) return;
-  const rows = Object.entries(live).map(([id, v]) => ({ p: players[id], v })).filter(r => r.p).sort((a, b) => b.v - a.v).slice(0, 10);
+  const rows = Object.entries(live).map(([id, v]) => ({ p: players[id], v: Number(v) || 0 })).filter(r => r.p).sort((a, b) => b.v - a.v).slice(0, 10);
   const max = Math.max(1, ...rows.map(r => r.v));
   el.innerHTML = rows.map(r => `<div class="bar"><span class="lbl">${r.p.avatar || ""} ${esc(r.p.name)}</span>
     <div class="fill" style="width:${Math.max(2, r.v / max * 60)}%"></div><b>${r.v}</b></div>`).join("");
 }
 
-// ---------- Selesai satu challenge ----------
 async function finish(i) {
   if (finishing) return; finishing = true; clearInterval(timer);
+  const btn = document.getElementById("skip"); if (btn) btn.textContent = "Memproses hasil…";
   try {
     const c = chs[i];
     const res = (await get(ref(db, `rooms/${pin}/results/${i}`))).val() || {};
@@ -128,41 +135,42 @@ async function finish(i) {
     renderReveal(c, i, ranking, prev);
   } catch (err) {
     finishing = false;
-    alert("Gagal memproses hasil: " + err.message);
+    if (btn) btn.textContent = "⏭ Coba akhiri lagi";
+    showErr("Gagal memproses hasil: " + err.message);
   }
 }
 
 function renderReveal(c, i, ranking, prev) {
   const last = i >= chs.length - 1;
   const top = ranking.slice(0, 5);
-  const list = Object.entries(players).sort((a, b) => b[1].score - a[1].score);
+  const list = Object.entries(players).sort((a, b) => (b[1].score || 0) - (a[1].score || 0));
   const maxS = Math.max(1, ...list.map(([, p]) => p.score || 0));
   const pct = s => Math.min(80, (s || 0) / maxS * 80);
   const quizInfo = c.type === "quiz" ? `<p class="big">✅ Jawaban: ${esc(c.options?.[c.answer])}</p>` : "";
+  const nextC = chs[i + 1];
   app.innerHTML = `<h2>${TYPES[c.type].icon} Hasil: ${esc(c.title)}</h2>${quizInfo}
     ${top.length ? `<table>${top.map((r, j) => `<tr><td>${["🥇", "🥈", "🥉"][j] || j + 1}</td>
-      <td>${players[r.pid]?.avatar || ""} ${esc(players[r.pid]?.name)}</td><td>${fmt(c, r.v)}</td><td><b>+${r.pts}</b></td></tr>`).join("")}</table>`
+      <td>${players[r.pid]?.avatar || ""} ${esc(players[r.pid]?.name)}</td><td>${fmt(c, r.v ?? r.t)}</td><td><b>+${r.pts}</b></td></tr>`).join("")}</table>`
       : `<p class="big">Tidak ada yang berhasil 😅</p>`}
     <h2>🏁 Klasemen Sementara</h2>
     <div class="track">${list.slice(0, 10).map(([id, p], j) => `<div class="lane"><span class="rk">${j === 0 ? "👑" : j + 1}</span><div class="road">
       <div class="runner" data-to="${pct(p.score)}" style="left:${pct(prev[id])}%"><span class="av">${p.avatar || "🏃"}</span>
       <span class="nm">${esc(p.name)} · ${p.score || 0}</span></div></div></div>`).join("")}
       ${list.length > 10 ? `<div>+ ${list.length - 10} pemain lainnya</div>` : ""}</div>
-    <button id="next" type="button">${last ? "🏆 Lihat Podium Juara" : `▶ Challenge Berikutnya: ${TYPES[chs[i + 1].type].icon} ${esc(chs[i + 1].title)}`}</button>`;
+    <button id="next" type="button">${last ? "🏆 Lihat Podium Juara" : `▶ Challenge Berikutnya: ${TYPES[nextC.type]?.icon || ""} ${esc(nextC.title)}`}</button>`;
   requestAnimationFrame(() => requestAnimationFrame(() => app.querySelectorAll(".runner").forEach(el => el.style.left = el.dataset.to + "%")));
   document.getElementById("next").addEventListener("click", () => last ? endGame() : startChallenge(i + 1));
 }
 
-// ---------- Podium ----------
 async function endGame() {
   ctrl = { state: "end", ci: -1 };
   await set(ref(db, `rooms/${pin}/ctrl`), ctrl);
-  const l = Object.values(players).sort((a, b) => b.score - a.score);
+  const l = Object.values(players).sort((a, b) => (b.score || 0) - (a.score || 0));
   app.innerHTML = `<h1>🏆 Podium Juara 🏆</h1>
     <div class="podium">${[1, 0, 2].map(i => l[i] ? `<div class="pod"><span class="av">${l[i].avatar || "🏃"}</span>
-      <div class="nm">${esc(l[i].name)}</div><div class="sc">${l[i].score} poin</div>
+      <div class="nm">${esc(l[i].name)}</div><div class="sc">${l[i].score || 0} poin</div>
       <div class="block b${i + 1}">${["🥇", "🥈", "🥉"][i]}<br>${i + 1}</div></div>` : "").join("")}</div>
-    ${l.length > 3 ? `<table>${l.slice(3, 10).map((p, i) => `<tr><td>${i + 4}</td><td>${p.avatar || ""} ${esc(p.name)}</td><td><b>${p.score}</b></td></tr>`).join("")}</table>` : ""}
+    ${l.length > 3 ? `<table>${l.slice(3, 10).map((p, i) => `<tr><td>${i + 4}</td><td>${p.avatar || ""} ${esc(p.name)}</td><td><b>${p.score || 0}</b></td></tr>`).join("")}</table>` : ""}
     <button id="again" type="button">🔄 Game Baru</button>`;
   document.getElementById("again").addEventListener("click", () => location.reload());
   setTimeout(() => confetti(60), 2200);
