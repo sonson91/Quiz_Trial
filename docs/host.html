@@ -108,21 +108,28 @@ function drawLive() {
 // ---------- Selesai satu challenge ----------
 async function finish(i) {
   if (finishing) return; finishing = true; clearInterval(timer);
-  const c = chs[i];
-  const res = (await get(ref(db, `rooms/${pin}/results/${i}`))).val() || {};
-  const ranking = scoreChallenge(c, res);
-  const prev = Object.fromEntries(Object.entries(players).map(([id, p]) => [id, p.score || 0]));
-  const upd = { "last/pts": null, "last/ci": i };
-  ranking.forEach(r => {
-    if (!players[r.pid]) return;
-    upd[`players/${r.pid}/score`] = (players[r.pid].score || 0) + r.pts;
-    upd[`last/pts/${r.pid}`] = r.pts;
-  });
-  ctrl = { state: "reveal", ci: i };
-  upd.ctrl = ctrl;
-  await update(ref(db, `rooms/${pin}`), upd);
-  players = (await get(ref(db, `rooms/${pin}/players`))).val() || {};
-  renderReveal(c, i, ranking, prev);
+  try {
+    const c = chs[i];
+    const res = (await get(ref(db, `rooms/${pin}/results/${i}`))).val() || {};
+    const ranking = scoreChallenge(c, res);
+    const prev = Object.fromEntries(Object.entries(players).map(([id, p]) => [id, p.score || 0]));
+    const pts = {};
+    const upd = {};
+    ranking.forEach(r => {
+      if (!players[r.pid]) return;
+      upd[`players/${r.pid}/score`] = (players[r.pid].score || 0) + r.pts;
+      pts[r.pid] = r.pts;
+    });
+    upd.last = { ci: i, pts };
+    ctrl = { state: "reveal", ci: i };
+    upd.ctrl = ctrl;
+    await update(ref(db, `rooms/${pin}`), upd);
+    players = (await get(ref(db, `rooms/${pin}/players`))).val() || {};
+    renderReveal(c, i, ranking, prev);
+  } catch (err) {
+    finishing = false;
+    alert("Gagal memproses hasil: " + err.message);
+  }
 }
 
 function renderReveal(c, i, ranking, prev) {
