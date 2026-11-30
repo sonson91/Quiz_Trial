@@ -1,0 +1,106 @@
+<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kelola Challenge</title><link rel="stylesheet" href="style.css"></head><body>
+<div class="card">
+  <h1>✏️ Kelola Challenge & Pertanyaan</h1>
+  <p>Perubahan dipakai saat host membuat game baru (atau klik "Muat ulang challenge" di lobby).</p>
+  <div id="list"><p>Memuat…</p></div>
+  <div class="row" style="display:flex;gap:8px;flex-wrap:wrap" id="adds"></div>
+  <div class="sticky">
+    <button id="save" type="button">💾 Simpan</button>
+    <button id="reset" type="button" class="sec">↺ Reset ke Default</button>
+  </div>
+  <p id="msg" aria-live="polite"></p>
+  <p><a href="host.html">← Kembali ke Host</a></p>
+</div>
+<script type="module">
+import { db, ref, get, set, TYPES, DEFAULTS, esc } from "./common.js";
+
+const listEl = document.getElementById("list"), msg = document.getElementById("msg");
+let list = [];
+
+const blank = type => type === "quiz"
+  ? { type, title: "Kuis Baru", duration: 15, question: "", options: ["", "", "", ""], answer: 0 }
+  : { type, title: TYPES[type].name, duration: type === "reaction" ? 0 : 10 };
+
+document.getElementById("adds").innerHTML = Object.entries(TYPES).map(([k, t]) =>
+  `<button type="button" class="sec" data-add="${k}" style="flex:1;min-width:140px">+ ${t.icon} ${t.name}</button>`).join("");
+document.getElementById("adds").addEventListener("click", e => {
+  const b = e.target.closest("[data-add]"); if (!b) return;
+  list.push(blank(b.dataset.add)); render();
+  listEl.lastElementChild?.scrollIntoView({ behavior: "smooth" });
+});
+
+function render() {
+  listEl.innerHTML = list.length ? list.map((c, i) => `
+    <div class="ed" data-i="${i}">
+      <div class="row">
+        <b style="flex:none">#${i + 1} ${TYPES[c.type].icon}</b>
+        <select data-f="type">${Object.entries(TYPES).map(([k, t]) => `<option value="${k}" ${k === c.type ? "selected" : ""}>${t.name}</option>`).join("")}</select>
+        <div class="tools" style="flex:none">
+          <button type="button" class="sec" data-act="up" ${i === 0 ? "disabled" : ""}>↑</button>
+          <button type="button" class="sec" data-act="down" ${i === list.length - 1 ? "disabled" : ""}>↓</button>
+          <button type="button" class="sec" data-act="del">🗑</button>
+        </div>
+      </div>
+      <label>Judul challenge</label><input data-f="title" value="${esc(c.title)}" maxlength="40">
+      ${c.type === "reaction" ? `<p style="opacity:.8">⚡ Layar berubah hijau secara acak 2–5 detik setelah mulai.</p>`
+        : `<label>Durasi (detik)</label><input data-f="duration" type="number" min="3" max="120" value="${c.duration || 10}">`}
+      ${c.type === "quiz" ? `
+        <label>Pertanyaan</label><textarea data-f="question" rows="2">${esc(c.question)}</textarea>
+        <label>Pilihan jawaban (pilih ● untuk jawaban benar)</label>
+        ${[0, 1, 2, 3].map(j => `<div class="optrow">
+          <input type="radio" name="ans${i}" data-f="answer" value="${j}" ${Number(c.answer) === j ? "checked" : ""} aria-label="Jawaban benar ${j + 1}">
+          <input data-f="opt" data-j="${j}" value="${esc(c.options?.[j])}" placeholder="Pilihan ${["A", "B", "C", "D"][j]}"></div>`).join("")}` : ""}
+    </div>`).join("") : "<p>Belum ada challenge. Tambahkan di bawah.</p>";
+}
+
+listEl.addEventListener("input", e => {
+  const box = e.target.closest(".ed"); if (!box) return;
+  const c = list[+box.dataset.i], f = e.target.dataset.f;
+  if (f === "title" || f === "question") c[f] = e.target.value;
+  else if (f === "duration") c.duration = Math.max(3, Math.min(120, parseInt(e.target.value) || 10));
+  else if (f === "opt") { c.options = c.options || ["", "", "", ""]; c.options[+e.target.dataset.j] = e.target.value; }
+  else if (f === "answer") c.answer = +e.target.value;
+});
+listEl.addEventListener("change", e => {
+  if (e.target.dataset.f !== "type") return;
+  const i = +e.target.closest(".ed").dataset.i;
+  const keepTitle = list[i].title;
+  list[i] = { ...blank(e.target.value), title: keepTitle }; render();
+});
+listEl.addEventListener("click", e => {
+  const b = e.target.closest("[data-act]"); if (!b) return;
+  const i = +b.closest(".ed").dataset.i;
+  if (b.dataset.act === "del" && confirm("Hapus challenge ini?")) list.splice(i, 1);
+  if (b.dataset.act === "up" && i > 0) [list[i - 1], list[i]] = [list[i], list[i - 1]];
+  if (b.dataset.act === "down" && i < list.length - 1) [list[i + 1], list[i]] = [list[i], list[i + 1]];
+  render();
+});
+
+document.getElementById("save").addEventListener("click", async () => {
+  if (!list.length) { msg.textContent = "⚠️ Minimal 1 challenge."; return; }
+  for (const [i, c] of list.entries()) {
+    if (!c.title?.trim()) { msg.textContent = `⚠️ Challenge #${i + 1}: judul masih kosong.`; return; }
+    if (c.type === "quiz") {
+      if (!c.question?.trim()) { msg.textContent = `⚠️ Challenge #${i + 1}: pertanyaan masih kosong.`; return; }
+      if ((c.options || []).some(o => !o?.trim())) { msg.textContent = `⚠️ Challenge #${i + 1}: isi semua 4 pilihan jawaban.`; return; }
+    }
+  }
+  try {
+    await set(ref(db, "config/game"), { challenges: list, updatedAt: Date.now() });
+    msg.textContent = "✅ Tersimpan! Buat game baru di halaman host untuk memakai challenge ini.";
+  } catch (err) { msg.textContent = "❌ Gagal menyimpan: " + err.message; }
+});
+document.getElementById("reset").addEventListener("click", () => {
+  if (confirm("Kembalikan ke challenge default? (belum tersimpan sampai klik Simpan)")) { list = structuredClone(DEFAULTS); render(); }
+});
+
+(async () => {
+  try {
+    const cfg = (await get(ref(db, "config/game"))).val();
+    list = cfg?.challenges?.length ? cfg.challenges : structuredClone(DEFAULTS);
+    list.forEach(c => { if (c.type === "quiz") c.options = [0, 1, 2, 3].map(j => c.options?.[j] ?? ""); });
+  } catch (err) { msg.textContent = "❌ Gagal memuat: " + err.message; list = structuredClone(DEFAULTS); }
+  render();
+})();
+</script></body></html>
