@@ -1,0 +1,60 @@
+<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ikut Kuis</title><link rel="stylesheet" href="style.css"></head><body>
+<div class="card" id="app">
+  <h1>🎮 Gabung Kuis</h1>
+  <input id="pin" inputmode="numeric" placeholder="PIN Game" maxlength="6">
+  <input id="name" placeholder="Nama kamu" maxlength="20">
+  <button id="join">Masuk</button><p id="msg"></p>
+</div>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getDatabase, ref, get, set, onValue, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { firebaseConfig } from "./firebase-config.js";
+import { QUESTIONS } from "./questions.js";
+const db = getDatabase(initializeApp(firebaseConfig));
+const app = document.getElementById("app");
+const pid = localStorage.pid || (localStorage.pid = Math.random().toString(36).slice(2,10));
+let pin, name, answeredIdx = -1;
+
+document.getElementById("join").onclick = async () => {
+  pin = document.getElementById("pin").value.trim();
+  name = document.getElementById("name").value.trim();
+  const msg = document.getElementById("msg");
+  if (!/^\d{6}$/.test(pin) || !name) return msg.textContent = "Isi PIN 6 digit dan nama.";
+  const snap = await get(ref(db, `rooms/${pin}/state`));
+  if (!snap.exists()) return msg.textContent = "PIN tidak ditemukan.";
+  await set(ref(db, `rooms/${pin}/players/${pid}`), { name, score: 0 });
+  onValue(ref(db, `rooms/${pin}`), s => render(s.val()));
+};
+
+function render(r){
+  if(!r) return;
+  const me = r.players?.[pid] || {score:0};
+  if (r.state === "lobby") app.innerHTML = `<h2>Halo, ${esc(name)}! 👋</h2><p class="big">Tunggu host memulai…</p>`;
+  else if (r.state === "question") {
+    const q = QUESTIONS[r.qIndex];
+    if (answeredIdx === r.qIndex) { app.innerHTML = `<p class="big">Jawaban terkirim ✅</p><p>Tunggu hasil…</p>`; return; }
+    app.innerHTML = `<p>Soal ${r.qIndex+1}/${QUESTIONS.length}</p><h2>${esc(q.q)}</h2><div class="grid">${
+      q.options.map((o,i)=>`<button class="opt o${i}" data-i="${i}">${esc(o)}</button>`).join("")}</div>`;
+    app.querySelectorAll(".opt").forEach(b => b.onclick = () => answer(r, +b.dataset.i));
+  }
+  else if (r.state === "reveal") {
+    const a = r.answers?.[r.qIndex]?.[pid];
+    const ok = a && a.choice === QUESTIONS[r.qIndex].answer;
+    app.innerHTML = `<p class="big">${ok?"🎉 Benar!":a?"❌ Salah":"⏰ Tidak menjawab"}</p><p>Skor kamu: <b>${me.score}</b></p>`;
+  }
+  else if (r.state === "end") {
+    const rank = Object.values(r.players).sort((a,b)=>b.score-a.score).findIndex(p=>p===me)+1;
+    const sorted = Object.entries(r.players).sort((a,b)=>b[1].score-a[1].score);
+    const pos = sorted.findIndex(([k])=>k===pid)+1;
+    app.innerHTML = `<h1>🏁 Selesai!</h1><p class="big">Peringkat #${pos}</p><p>Skor: ${me.score}</p>`;
+  }
+}
+async function answer(r, choice){
+  answeredIdx = r.qIndex;
+  const elapsed = (Date.now() - r.qStart)/1000;
+  await runTransaction(ref(db, `rooms/${pin}/answers/${r.qIndex}/${pid}`), cur => cur ?? { choice, t: elapsed });
+  app.innerHTML = `<p class="big">Jawaban terkirim ✅</p>`;
+}
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+</script></body></html>
